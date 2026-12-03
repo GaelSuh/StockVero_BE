@@ -599,7 +599,7 @@ export const listProjects = async (req: AuthRequest, res: Response) => {
       ];
     }
 
-    const [projects, total] = await Promise.all([
+    const [projects, total, everyProject] = await Promise.all([
       prisma.project.findMany({
         where,
         include: {
@@ -611,7 +611,24 @@ export const listProjects = async (req: AuthRequest, res: Response) => {
         take: limit,
       }),
       prisma.project.count({ where }),
+      // The cards above the list: every project, whatever the search or filter.
+      prisma.project.findMany({
+        where: { tenantId: req.tenantId! },
+        select: { status: true, dueDate: true, budget: true, milestones: { select: { status: true } } },
+      }),
     ]);
+
+    // Statuses as the list shows them (milestones, then overdue).
+    const shown = everyProject.map((p) => ({
+      status: applyOverdueStatus(deriveStatusFromMilestones(p.status, p.milestones), p.dueDate),
+      budget: Number(p.budget ?? 0),
+    }));
+    const summary = {
+      total: shown.length,
+      inProgress: shown.filter((p) => p.status === 'IN_PROGRESS' || p.status === 'OVERDUE').length,
+      completed: shown.filter((p) => p.status === 'COMPLETED').length,
+      totalBudget: shown.filter((p) => p.status !== 'CANCELLED').reduce((sum, p) => sum + p.budget, 0),
+    };
 
     const data = projects.map((project) => {
       const milestones = project.milestones ?? [];
@@ -630,6 +647,7 @@ export const listProjects = async (req: AuthRequest, res: Response) => {
       message: 'Projects retrieved successfully',
       data,
       pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+      summary,
     });
   } catch (error) {
     console.error('Error listing projects:', error);

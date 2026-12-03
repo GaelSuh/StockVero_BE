@@ -151,7 +151,7 @@ export const listCustomers = async (req: AuthRequest, res: Response) => {
       ];
     }
 
-    const [customers, total] = await Promise.all([
+    const [customers, total, statusCounts] = await Promise.all([
       prisma.customer.findMany({
         where,
         orderBy: { createdAt: 'desc' },
@@ -161,13 +161,22 @@ export const listCustomers = async (req: AuthRequest, res: Response) => {
         include: { branch: { select: { id: true, name: true, code: true } } },
       }),
       prisma.customer.count({ where }),
+      // The cards above the list count every customer, not this page's rows.
+      prisma.customer.groupBy({ by: ['status'], where: { tenantId: req.tenantId! }, _count: { _all: true } }),
     ]);
+    const byStatus = Object.fromEntries(statusCounts.map((g) => [g.status, g._count._all]));
 
     return res.json({
       success: true,
       message: 'Customers retrieved successfully',
       data: customers,
       pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+      summary: {
+        total: statusCounts.reduce((sum, g) => sum + g._count._all, 0),
+        active: byStatus.ACTIVE ?? 0,
+        pending: byStatus.PENDING ?? 0,
+        inactive: byStatus.INACTIVE ?? 0,
+      },
     });
   } catch (error) {
     console.error('Error listing customers:', error);

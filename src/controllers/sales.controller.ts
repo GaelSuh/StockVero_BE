@@ -1,3 +1,4 @@
+import { getSalesTodayStats } from '../services/salesTodayService.js';
 import { Response } from 'express';
 import { prisma } from '../db.js';
 import { resolvePersonName, backfillPersonName } from '../lib/personName.js';
@@ -479,7 +480,7 @@ export async function listSales(req: AuthRequest, res: Response) {
       ];
     }
 
-    const [sales, total] = await Promise.all([
+    const [sales, total, summary] = await Promise.all([
       prisma.sale.findMany({
         where,
         include: { customer: { select: { id: true, name: true } }, _count: { select: { items: true } } },
@@ -488,12 +489,15 @@ export async function listSales(req: AuthRequest, res: Response) {
         take: limit,
       }),
       prisma.sale.count({ where }),
+      // The cards above the list: the whole channel today, not this page's rows.
+      getSalesTodayStats(tenantId, mode),
     ]);
 
     return res.json({
       success: true,
       data: sales,
       pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+      summary,
     });
   } catch (error) {
     console.error('Error listing sales:', error);
