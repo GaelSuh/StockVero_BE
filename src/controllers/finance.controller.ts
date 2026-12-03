@@ -487,6 +487,8 @@ export const getSummary = async (req: AuthRequest, res: Response) => {
         pendingInvoiceValue: Number(pendingInvoiceValue._sum?.total ?? 0),
         approvedInvoicesThisMonth: approvedThisMonth,
         rejectedInvoicesThisMonth: rejectedThisMonth,
+        // Counted here: the page's newest 200 transactions missed older ones.
+        internalTransfers: await prisma.transaction.count({ where: { ...where, type: 'INTERNAL' } }),
         period: { from, to },
       },
     });
