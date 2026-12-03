@@ -1,6 +1,8 @@
 import { Response } from 'express';
 import { prisma } from '../db.js';
 import { AuthRequest } from '../types/index.js';
+import { COUNTED_SALE_STATUSES } from '../services/analytics/sales.js';
+import { getSalesTodayStats } from '../services/salesTodayService.js';
 import { getAvailableStock, isQuantityTracked, quantityLots, stockValueAtPrice, type StockLot } from '../lib/stock.js';
 
 export const getStats = async (req: AuthRequest, res: Response) => {
@@ -154,7 +156,37 @@ export const getStats = async (req: AuthRequest, res: Response) => {
         : Promise.resolve(0),
       inventoryEnabled
         ? (async () => {
-            // Best selling = STOCK categories with the most DEPLOYED units
+            // With a sales module on, best sellers are what actually sold in the
+            // last 30 days. Ranking by DEPLOYED units counted only serialized
+            // stock handed out in projects, so a shop selling by quantity got an
+            // empty or wrong list.
+            if (salesEnabled) {
+              const since = new Date();
+              since.setDate(since.getDate() - 30);
+              const sold = await (prisma as any).saleItem.groupBy({
+                by: ['categoryId'],
+                where: {
+                  sale: {
+                    tenantId,
+                    status: { in: COUNTED_SALE_STATUSES },
+                    createdAt: { gte: since },
+                    ...(retailEnabled && wholesaleEnabled ? {} : { mode: retailEnabled ? 'RETAIL' : 'WHOLESALE' }),
+                  },
+                },
+                _sum: { quantity: true },
+                orderBy: { _sum: { quantity: 'desc' } },
+                take: 5,
+              });
+              const names = await (prisma as any).inventoryCategory.findMany({
+                where: { tenantId, id: { in: sold.map((g: any) => g.categoryId) } },
+                select: { id: true, name: true },
+              });
+              const nameOf = new Map<string, string>(names.map((c: any) => [c.id, c.name]));
+              return sold
+                .filter((g: any) => nameOf.has(g.categoryId))
+                .map((g: any) => ({ id: g.categoryId, name: nameOf.get(g.categoryId), sales: g._sum.quantity ?? 0, basis: 'sold' }));
+            }
+            // Without sales: STOCK categories with the most DEPLOYED units.
             const groups = await (prisma as any).productItem.groupBy({
               by: ['categoryId'],
               where: {
@@ -176,8 +208,10 @@ export const getStats = async (req: AuthRequest, res: Response) => {
             return groups
               .filter((g: any) => catMap[g.categoryId])
               .map((g: any) => ({
+                id: g.categoryId,
                 name: catMap[g.categoryId],
                 sales: g._count.id,
+                basis: 'deployed',
               }));
           })()
         : Promise.resolve([]),
@@ -303,37 +337,6 @@ async function getFinancialSummary(tenantId: string) {
   };
 }
 
-async function getSalesTodayStats(tenantId: string, mode: 'RETAIL' | 'WHOLESALE') {
-  const todayStart = new Date();
-  todayStart.setHours(0, 0, 0, 0);
-
-  const [countAndRevenue, creditOutstanding] = await Promise.all([
-    (prisma as any).sale.aggregate({
-      where: {
-        tenantId,
-        mode,
-        createdAt: { gte: todayStart },
-      },
-      _count: { id: true },
-      _sum: { totalAmount: true },
-    }),
-    (prisma as any).sale.aggregate({
-      where: {
-        tenantId,
-        mode,
-        paymentStatus: { in: ['CREDIT', 'PARTIAL'] },
-      },
-      _sum: { amountOwed: true },
-    }),
-  ]);
-
-  return {
-    count: countAndRevenue._count.id ?? 0,
-    revenue: Number(countAndRevenue._sum.totalAmount ?? 0),
-    credit: Number(creditOutstanding._sum.amountOwed ?? 0),
-  };
-}
-
 async function getSalesChartData(
   tenantId: string,
   retailEnabled: boolean,
@@ -345,20 +348,19 @@ async function getSalesChartData(
   startDate.setDate(startDate.getDate() - (days - 1));
   startDate.setHours(0, 0, 0, 0);
 
-  const sales = await (prisma as any).sale.findMany({
-    where: {
-      tenantId,
-      createdAt: { gte: startDate },
-      ...(retailEnabled && wholesaleEnabled
-        ? {}
-        : { mode: retailEnabled ? 'RETAIL' : 'WHOLESALE' }),
-    },
-    select: {
-      mode: true,
-      totalAmount: true,
-      createdAt: true,
-    },
-  });
+  const modeFilter =
+    retailEnabled && wholesaleEnabled ? {} : { mode: retailEnabled ? 'RETAIL' : 'WHOLESALE' };
+  const [sales, returns] = await Promise.all([
+    (prisma as any).sale.findMany({
+      where: { tenantId, status: { in: COUNTED_SALE_STATUSES }, createdAt: { gte: startDate }, ...modeFilter },
+      select: { mode: true, totalAmount: true, createdAt: true },
+    }),
+    // Returns come off the day they happen, as in Analytics.
+    (prisma as any).saleReturn.findMany({
+      where: { tenantId, createdAt: { gte: startDate }, sale: modeFilter },
+      select: { refundAmount: true, createdAt: true, sale: { select: { mode: true } } },
+    }),
+  ]);
 
   // Bucket by the shop's own calendar day, not by UTC. The window starts at local
   // midnight, so converting to an ISO string here shifted every key back a day in
@@ -385,6 +387,11 @@ async function getSalesChartData(
     } else {
       chartMap[key].wholesale += Number(sale.totalAmount);
     }
+  }
+  for (const ret of returns) {
+    const key = dayKey(new Date(ret.createdAt));
+    if (!chartMap[key]) continue;
+    chartMap[key][ret.sale.mode === 'RETAIL' ? 'retail' : 'wholesale'] -= Number(ret.refundAmount);
   }
 
   return Object.entries(chartMap).map(([date, data]) => ({

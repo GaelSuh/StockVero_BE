@@ -25,7 +25,8 @@
     "test:stock": "node --env-file=.env --import tsx --test src/services/stockConditionService.test.ts",
     "test:audit": "node --env-file=.env --import tsx --test src/services/auditService.test.ts",
     "test:branches": "node --env-file=.env --import tsx --test src/lib/branchScope.test.ts src/services/branchCopyService.test.ts src/services/customerBranchService.test.ts src/services/stockTransferService.test.ts src/lib/branchApproval.test.ts",
-    "backfill:audit-names": "tsx prisma/scripts/backfill-audit-actor-names.ts"
+    "backfill:audit-names": "tsx prisma/scripts/backfill-audit-actor-names.ts",
+    "backfill:return-expenses": "tsx prisma/scripts/backfill-return-expenses.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

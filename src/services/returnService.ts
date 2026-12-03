@@ -357,14 +357,11 @@ export async function processReturn(
           });
         }
 
-        if (cashRefunded > 0) {
-          await recordReturnAsExpense(
-            tx,
-            { ...saleReturn, refundAmount: cashRefunded },
-            sale.saleNumber,
-            tenantId,
-          );
-        }
+        // The sale was booked as income in full on the day it was made, credit
+        // included (repayments book nothing more), so the whole returned value
+        // comes off: the debt cleared as well as the cash handed back.
+        // Reversing only the cash left a credit sale's income standing.
+        await recordReturnAsExpense(tx, saleReturn, sale.saleNumber, tenantId);
       }
 
       // ── Mark the sale returned once everything has come back ─────────────────

@@ -68,18 +68,33 @@ export const listInvoices = async (req: AuthRequest, res: Response) => {
 export const getInvoiceSummary = async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = req.tenantId!;
-    const [pending, approved, rejected, paid, draft] = await Promise.all([
+    const now = new Date();
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const [pending, approved, rejected, paid, draft, approvedThisMonth, invoiced] = await Promise.all([
       (prisma as any).invoice.count({ where: { tenantId, status: 'PENDING' } }),
       (prisma as any).invoice.count({ where: { tenantId, status: 'APPROVED' } }),
       (prisma as any).invoice.count({ where: { tenantId, status: 'REJECTED' } }),
       (prisma as any).invoice.count({ where: { tenantId, status: 'PAID' } }),
       (prisma as any).invoice.count({ where: { tenantId, status: 'DRAFT' } }),
+      // Approved this month: by the day it was approved, paid since or not.
+      (prisma as any).invoice.count({
+        where: { tenantId, status: { in: ['APPROVED', 'PAID'] }, approvedAt: { gte: monthStart } },
+      }),
+      // Total invoiced: every invoice issued, not drafts or rejected ones.
+      (prisma as any).invoice.aggregate({
+        where: { tenantId, status: { in: ['PENDING', 'APPROVED', 'PAID'] } },
+        _sum: { total: true },
+      }),
     ]);
 
     return res.json({
       success: true,
       message: 'Invoice summary retrieved successfully',
-      data: { pending, approved, rejected, paid, draft },
+      data: {
+        pending, approved, rejected, paid, draft,
+        approvedThisMonth,
+        totalInvoiced: Number(invoiced._sum.total ?? 0),
+      },
     });
   } catch (error) {
     console.error('Error fetching invoice summary:', error);
